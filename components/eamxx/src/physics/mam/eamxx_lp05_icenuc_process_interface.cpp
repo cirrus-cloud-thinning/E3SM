@@ -1,4 +1,5 @@
 #include "physics/mam/eamxx_lp05_icenuc_process_interface.hpp"
+#include "physics/mam/k22_nucleation.hpp"
 
 #include "share/algorithm/eamxx_data_interpolation.hpp"
 #include "share/property_checks/field_lower_bound_check.hpp"
@@ -268,6 +269,37 @@ LP05IceNuc::LP05IceNuc (const ekat::Comm& comm, const ekat::ParameterList& param
   m_fhom_override = m_params.get<double>("preice_fhom_override", -1.0);
   EKAT_REQUIRE_MSG(m_fhom_override<=1,
       "ERROR: lp05_icenuc preice_fhom_override must be <= 1 (negative = off).");
+
+  // Nucleation scheme. lp05 (default): Liu & Penner (2005) as above. k22:
+  // Kärcher (2022) competing homogeneous/heterogeneous nucleation
+  // (k22_nucleation.hpp), used below k22_t_max where the ice saturation ratio
+  // is at least k22_rhi_min; LP05 (with the flags above) stays in use above
+  // k22_t_max. K22 treats dust and seeds as two INP types with linear-ramp
+  // activation spectra (zero at s_minus, full at s_plus, s = ice
+  // supersaturation), and pre-existing ice (use_preexisting_ice) through its
+  // own deposition sink (K22 Appendix A) instead of EAM's fhom/wpice. It is
+  // evaluated at the nucleation updraft of every updraft_method.
+  const auto scheme = m_params.get<std::string>("nucleation_scheme", "lp05");
+  EKAT_REQUIRE_MSG(scheme=="lp05" || scheme=="k22",
+      "ERROR: lp05_icenuc nucleation_scheme must be lp05 or k22.");
+  m_scheme = scheme=="lp05" ? 0 : 1;
+  m_k22_t_max        = m_params.get<double>("k22_t_max", 235.15);
+  m_k22_rhi_min      = m_params.get<double>("k22_rhi_min", 1.0);
+  m_k22_dust_s_minus = m_params.get<double>("k22_dust_s_minus", 0.30);
+  m_k22_dust_s_plus  = m_params.get<double>("k22_dust_s_plus", 0.40);
+  m_k22_seed_s_minus = m_params.get<double>("k22_seed_s_minus", m_k22_dust_s_minus);
+  m_k22_seed_s_plus  = m_params.get<double>("k22_seed_s_plus", m_k22_dust_s_plus);
+  m_k22_alpha_inp    = m_params.get<double>("k22_alpha_inp", 0.3);
+  m_k22_alpha_ci     = m_params.get<double>("k22_alpha_ci", 0.1);
+  m_k22_alpha_hom    = m_params.get<double>("k22_alpha_hom", 0.7);
+  m_k22_r_drop       = m_params.get<double>("k22_r_drop", 0.25e-6);
+  m_k22_r_inp        = m_params.get<double>("k22_r_inp", 0.2e-6);
+  EKAT_REQUIRE_MSG(m_k22_dust_s_minus>=0 && m_k22_dust_s_plus>m_k22_dust_s_minus &&
+                   m_k22_seed_s_minus>=0 && m_k22_seed_s_plus>m_k22_seed_s_minus,
+      "ERROR: lp05_icenuc k22 ramp spectra need 0 <= s_minus < s_plus.");
+  EKAT_REQUIRE_MSG(m_k22_alpha_inp>0 && m_k22_alpha_ci>0 && m_k22_alpha_hom>0 &&
+                   m_k22_r_drop>0 && m_k22_r_inp>0,
+      "ERROR: lp05_icenuc k22 deposition coefficients and radii must be positive.");
   EKAT_REQUIRE_MSG(m_sigma_w_extra>=0,
       "ERROR: lp05_icenuc sigma_w_extra must be non-negative.");
   EKAT_REQUIRE_MSG(m_pdf_num_bins>=1 && m_pdf_num_sigma>0,
@@ -541,6 +573,16 @@ void LP05IceNuc::run_impl (const double /* dt */)
   const bool het_fallback = m_het_fallback;
   const bool preice       = m_preexisting_ice;
   const Real fhom_override = m_fhom_override;
+  const int  scheme       = m_scheme;
+  const Real k22_t_max    = m_k22_t_max;
+  const Real k22_rhi_min  = m_k22_rhi_min;
+  k22::Inp k22_inp[2];    // 0: dust, 1: seeds (numbers set per level)
+  k22_inp[0].s_minus = m_k22_dust_s_minus; k22_inp[0].s_plus = m_k22_dust_s_plus;
+  k22_inp[1].s_minus = m_k22_seed_s_minus; k22_inp[1].s_plus = m_k22_seed_s_plus;
+  k22_inp[0].alpha = k22_inp[1].alpha = m_k22_alpha_inp;
+  k22::Params k22_prm;
+  k22_prm.r_inp = m_k22_r_inp;   k22_prm.r_drop   = m_k22_r_drop;
+  k22_prm.alpha_hom = m_k22_alpha_hom; k22_prm.alpha_ci = m_k22_alpha_ci;
   constexpr Real gravit   = physics::Constants<Real>::gravit.value;
   const int  top_lev      = m_top_lev;
   const Real seed_cm3     = m_seed_num_per_liter*1e-3; // #/L -> #/cm3
@@ -643,18 +685,49 @@ void LP05IceNuc::run_impl (const double /* dt */)
 
         // Prescribed numbers are dry mixing ratios [#/kg], as in mam4_aci
         const Real so4_cm3 = mam4::max(Real(0), so4_num(icol,k))*rho*kg_to_cm3;
-        const Real dst_cm3 = dust_scale*mam4::max(Real(0), dst_num(icol,k))*rho*kg_to_cm3
-                             + seed;
+        const Real dust_cm3 = dust_scale*mam4::max(Real(0), dst_num(icol,k))*rho*kg_to_cm3;
+        const Real dst_cm3  = dust_cm3 + seed;
 
         const Real qi_k = preice ? qi_v(icol,k) : Real(0);
         const Real ni_k = preice ? mam4::max(Real(0), ni_v(icol,k)) : Real(0);
+        // existing in-cloud ice [#/kg]; LP05 with pre-existing ice adds it to
+        // the result when nucleation occurs (see lp05_nucleati)
+        const Real npre_kg = preice ? ni_k/mam4::max(mincld, cldfrac(icol,k)) : Real(0);
 
-        // LP05 at one updraft: mam4xx's kernel, or the local copy with the
-        // het_fallback fix and/or pre-existing ice
+        // K22 inputs: dust and seeds [#/m3], in-cloud pre-existing ice [#/m3]
+        // and its mean volume radius [m] (LP05's thresholds for "ice
+        // present"), solution droplets = sulfate [#/m3]
+        const bool use_k22 = scheme==1 && temp < k22_t_max;
+        k22::Inp inp[2] = {k22_inp[0], k22_inp[1]};
+        inp[0].n = dust_cm3*1e6;
+        inp[1].n = seed*1e6;
+        Real k22_nci = 0, k22_rci = 0;
+        if (use_k22 && preice && npre_kg*rho > 10 && qi_k > 1e-10) {
+          k22_nci = npre_kg*rho;
+          k22_rci = Kokkos::cbrt(3*qi_k/(4*Real(M_PI)*k22::rho_ice*ni_k));
+        }
+        const Real rhi = relhum*k22::esat_liq(temp)/k22::esat_ice(temp);
+
+        // Nucleation at one updraft. K22 below k22_t_max (no nucleation where
+        // RHi < k22_rhi_min); otherwise LP05: mam4xx's kernel, or the local
+        // copy with the het_fallback fix and/or pre-existing ice
         auto lp05 = [&](const Real w, Real& n, Real& nhf, Real& nimm,
                         Real& wpi, Real& fh) {
           wpi = 0; fh = 0;
-          if (het_fallback || preice) {
+          if (use_k22) {
+            n = nhf = nimm = 0;
+            if (rhi < k22_rhi_min) return;
+            Real n_het, n_hm, s_max, w_dn;
+            const Real nn = k22::nucleate(temp, pmid, w, inp, k22_nci, k22_rci,
+                                          so4_cm3*1e6, k22_prm, n_het, n_hm, s_max, w_dn);
+            n    = nn/rho;      // [#/kg]
+            nhf  = n_hm/rho;
+            nimm = n_het/rho;
+            wpi  = w_dn;        // quenching velocity at s_hom
+            fh   = n_hm > 0 ? Real(1) : Real(0);
+            // same convention as LP05 with pre-existing ice (1 /L threshold)
+            if (preice && nn > 1e3) n += npre_kg;
+          } else if (het_fallback || preice) {
             lp05_nucleati(w, temp, pmid, relhum, icldm, rho, so4_cm3, dst_cm3,
                           subgrid, het_fallback, preice, qi_k, ni_k, mincld,
                           fhom_override, n, nhf, nimm, wpi, fh);
@@ -680,7 +753,6 @@ void LP05IceNuc::run_impl (const double /* dt */)
           // P3's ni_activated - ni is the new ice). Averaging that over the
           // PDF would not cancel, so integrate the new ice per bin instead
           // and add the existing grid-mean ni once.
-          const Real npre_kg = preice ? ni_k/mam4::max(mincld, cldfrac(icol,k)) : Real(0);
           Real wsum = 0, fhsum = 0;
           if (hi > lo) {
             const Real dw = (hi - lo)/nbins;

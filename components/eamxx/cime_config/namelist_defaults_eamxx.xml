@@ -608,6 +608,18 @@ be lost if SCREAM_HACK_XML is not enabled.
       <het_fallback type="logical" doc="Use dust (immersion) freezing where LP05 selects homogeneous freezing but it gives no ice, and in the hom/het transition band when homogeneous freezing gives fewer crystals than dust (n1 = niimm instead of nihf). false reproduces mam4xx/EAM">false</het_fallback>
       <use_preexisting_ice type="logical" doc="Pre-existing ice (Shi et al. 2015; EAM use_preexisting_ice): deposition on existing ice (qi, ni) lowers the nucleation updraft (Kärcher et al. 2006), homogeneous freezing is scaled by the fraction of cloud reaching its threshold (Kärcher and Burkhardt 2008), and existing ice is added to ni_activated when nucleation occurs. EAM also uses all Aitken sulfate (no D &gt; 0.1 um cut) with this option">false</use_preexisting_ice>
       <preice_fhom_override type="real" doc="Test switch for use_preexisting_ice: a value in [0,1] replaces fhom, the fraction of cloud reaching the homogeneous threshold (Kärcher and Burkhardt 2008). fhom is computed from the nucleation updraft and is zero below about 0.25 m/s, so it switches off homogeneous freezing at the 0.2 m/s tke floor. Negative: computed as in EAM">-1.0</preice_fhom_override>
+      <nucleation_scheme type="string" doc="Cirrus nucleation scheme. lp05: Liu and Penner (2005). k22: Kärcher (2022) competing homogeneous/heterogeneous nucleation with dust and seeds as INP types and pre-existing ice as a deposition sink, used below k22_t_max where RHi &gt;= k22_rhi_min (LP05 above k22_t_max)">lp05</nucleation_scheme>
+      <k22_t_max type="real" doc="k22: used only below this temperature [K]; LP05 above">235.15</k22_t_max>
+      <k22_rhi_min type="real" doc="k22: no nucleation where the ice saturation ratio is below this">1.0</k22_rhi_min>
+      <k22_dust_s_minus type="real" doc="k22: ice supersaturation where dust starts to activate (linear ramp)">0.30</k22_dust_s_minus>
+      <k22_dust_s_plus type="real" doc="k22: ice supersaturation where all dust is active (linear ramp)">0.40</k22_dust_s_plus>
+      <k22_seed_s_minus type="real" doc="k22: ice supersaturation where seeds start to activate">0.30</k22_seed_s_minus>
+      <k22_seed_s_plus type="real" doc="k22: ice supersaturation where all seeds are active">0.40</k22_seed_s_plus>
+      <k22_alpha_inp type="real" doc="k22: deposition coefficient of ice from INP (dust, seeds)">0.3</k22_alpha_inp>
+      <k22_alpha_ci type="real" doc="k22: deposition coefficient of pre-existing ice">0.1</k22_alpha_ci>
+      <k22_alpha_hom type="real" doc="k22: deposition coefficient during homogeneous freezing">0.7</k22_alpha_hom>
+      <k22_r_drop type="real" doc="k22: solution droplet radius for homogeneous freezing [m]">0.25e-6</k22_r_drop>
+      <k22_r_inp type="real" doc="k22: INP core radius [m]">0.2e-6</k22_r_inp>
       <pdf_num_sigma type="real" doc="pdf_integral: bins span w0 +/- this many standard deviations">4.0</pdf_num_sigma>
       <wsubice_max type="real" doc="Maximum nucleation updraft [m/s]">10.0</wsubice_max>
       <top_level type="integer" doc="Levels above this index use a nucleation updraft of 0.001 m/s (matches top_level_mam4xx in mam4_aci)">0</top_level>

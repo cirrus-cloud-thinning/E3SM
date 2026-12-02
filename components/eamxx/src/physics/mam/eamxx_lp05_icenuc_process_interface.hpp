@@ -76,6 +76,18 @@ protected:
   bool m_preexisting_ice;  // EAM use_preexisting_ice (Shi et al. 2015)
   Real m_fhom_override;    // >= 0: replaces fhom (test switch); < 0: computed
 
+  // Nucleation scheme in the cirrus regime (see constructor)
+  int  m_scheme;           // 0: lp05, 1: k22 (Kärcher 2022) below m_k22_t_max
+  Real m_k22_t_max;        // [K], K22 only below this (LP05 above)
+  Real m_k22_rhi_min;      // K22 only where ice saturation ratio >= this
+  Real m_k22_dust_s_minus, m_k22_dust_s_plus;  // dust ramp spectrum
+  Real m_k22_seed_s_minus, m_k22_seed_s_plus;  // seed ramp spectrum
+  Real m_k22_alpha_inp;    // deposition coefficient, INP-derived ice
+  Real m_k22_alpha_ci;     // deposition coefficient, pre-existing ice
+  Real m_k22_alpha_hom;    // deposition coefficient, homogeneous freezing
+  Real m_k22_r_drop;       // [m] solution droplet radius (homogeneous freezing)
+  Real m_k22_r_inp;        // [m] INP core radius
+
   // Work arrays for the nucleation updraft
   view_2d m_dz;         // layer thickness [m]
   view_2d m_w_sec_int;  // w variance at interfaces [m2/s2]
