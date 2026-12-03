@@ -247,7 +247,8 @@ LP05IceNuc::LP05IceNuc (const ekat::Comm& comm, const ekat::ParameterList& param
   //                 (EAM icenul_wsub_scheme=2, subgrid_mean_updraft)
   //   pdf_integral: same PDF, LP05 called at nbins updrafts over w>0 and the
   //                 results weighted by probability, int_{w>0} n_i(w) f(w) dw
-  // For both PDF methods sigma = sqrt(wsub_tke^2 + sigma_w_extra^2), with
+  // For both PDF methods sigma = sqrt(wsub_tke^2 + sigma_extra^2), with
+  // sigma_extra from sigma_w_extra_method (constant or scale_aware, below),
   // sigma >= 0.001 m/s as in EAM, and wsubice_min is not applied.
   const auto method = m_params.get<std::string>("updraft_method", "tke");
   EKAT_REQUIRE_MSG(method=="tke" || method=="eam_gaussian" || method=="pdf_integral",
@@ -256,6 +257,44 @@ LP05IceNuc::LP05IceNuc (const ekat::Comm& comm, const ekat::ParameterList& param
   m_sigma_w_extra  = m_params.get<double>("sigma_w_extra", 0.0);
   m_pdf_num_bins   = m_params.get<int>("pdf_num_bins", 40);
   m_pdf_num_sigma  = m_params.get<double>("pdf_num_sigma", 4.0);
+
+  // sigma_w_extra per column:
+  //   constant:    sigma_w_extra everywhere
+  //   scale_aware: the w spread a model of this grid spacing does not resolve,
+  //                sigma_sub(L) at L = sigma_w_scale_aware_dx_ratio * dx (the
+  //                effective resolution, dx from the cell area), interpolated
+  //                in log L in the table sigma_w_scale_aware_L_km /
+  //                sigma_w_scale_aware_sigma; proportional to L below the
+  //                first entry, constant beyond the last. The default table is
+  //                the CAx128 Sierra spread at 250-300 hPa on 29 Mar 2010
+  //                (cirrus-cloud-thinning analysis/w_spectra.py).
+  const auto swm = m_params.get<std::string>("sigma_w_extra_method", "constant");
+  EKAT_REQUIRE_MSG(swm=="constant" || swm=="scale_aware",
+      "ERROR: lp05_icenuc sigma_w_extra_method must be constant or scale_aware.");
+  m_sigma_w_extra_method = swm=="constant" ? 0 : 1;
+  m_sw_dx_ratio = m_params.get<double>("sigma_w_scale_aware_dx_ratio", 6.0);
+  {
+    const std::vector<double> L0 = {5, 10, 20, 25, 50, 100};
+    const std::vector<double> s0 = {0.148, 0.249, 0.339, 0.344, 0.391, 0.409};
+    const auto L = m_params.get<std::vector<double>>("sigma_w_scale_aware_L_km", L0);
+    const auto sg = m_params.get<std::vector<double>>("sigma_w_scale_aware_sigma", s0);
+    m_sw_table_L.assign(L.begin(), L.end());
+    m_sw_table_sigma.assign(sg.begin(), sg.end());
+  }
+  if (m_sigma_w_extra_method==1) {
+    EKAT_REQUIRE_MSG(m_updraft_method!=0,
+        "ERROR: lp05_icenuc sigma_w_extra_method=scale_aware needs a PDF updraft_method.");
+    EKAT_REQUIRE_MSG(m_sw_dx_ratio>0,
+        "ERROR: lp05_icenuc sigma_w_scale_aware_dx_ratio must be positive.");
+    const auto n = m_sw_table_L.size();
+    EKAT_REQUIRE_MSG(n>=1 && m_sw_table_sigma.size()==n,
+        "ERROR: lp05_icenuc sigma_w_scale_aware_L_km and _sigma need the same, non-zero length.");
+    for (size_t i=0; i<n; ++i) {
+      EKAT_REQUIRE_MSG(m_sw_table_L[i]>0 && m_sw_table_sigma[i]>=0 &&
+                       (i==0 || m_sw_table_L[i]>m_sw_table_L[i-1]),
+          "ERROR: lp05_icenuc scale_aware table needs increasing L > 0 and sigma >= 0.");
+    }
+  }
 
   // Use dust freezing where LP05 picks homogeneous freezing but it gives no
   // (or fewer) crystals; see lp05_nucleati above. Off reproduces mam4xx.
@@ -440,6 +479,38 @@ void LP05IceNuc::initialize_impl (const RunType /* run_type */)
   m_dz        = view_2d("lp05_dz", m_num_cols, m_num_levs);
   m_w_sec_int = view_2d("lp05_w_sec_int", m_num_cols, m_num_levs+1);
 
+  // sigma_w_extra per column (see constructor)
+  m_sigma_extra_col = view_1d("lp05_sigma_extra", m_num_cols);
+  {
+    auto h = Kokkos::create_mirror_view(m_sigma_extra_col);
+    if (m_sigma_w_extra_method==0) {
+      Kokkos::deep_copy(h, m_sigma_w_extra);
+    } else {
+      const auto area = m_grid->get_geometry_data("area").get_view<const Real*, Host>();
+      const auto lat  = m_grid->get_geometry_data("lat").get_view<const Real*, Host>();
+      const auto& tL = m_sw_table_L;
+      const auto& tS = m_sw_table_sigma;
+      const int n = tL.size();
+      for (int i=0; i<m_num_cols; ++i) {
+        const Real dx_km = PhysicsFunctions<HostDevice>::calculate_dx_from_area(area(i), lat(i))/1000;
+        const Real L = m_sw_dx_ratio*dx_km;
+        Real sig;
+        if (L <= tL[0]) {
+          sig = tS[0]*L/tL[0];
+        } else if (L >= tL[n-1]) {
+          sig = tS[n-1];
+        } else {
+          int j = 0;
+          while (L > tL[j+1]) ++j;
+          const Real f = std::log(L/tL[j])/std::log(tL[j+1]/tL[j]);
+          sig = tS[j] + f*(tS[j+1] - tS[j]);
+        }
+        h(i) = sig;
+      }
+    }
+    Kokkos::deep_copy(m_sigma_extra_col, h);
+  }
+
   using LowerBound = FieldLowerBoundCheck;
   add_postcondition_check<LowerBound>(get_field_out(m_ni_name), m_grid, 0);
 
@@ -567,7 +638,7 @@ void LP05IceNuc::run_impl (const double /* dt */)
   const Real wmax         = m_wsubice_max;
   const Real dust_scale   = m_dust_scale;
   const int  method       = m_updraft_method;
-  const Real sigma_extra  = m_sigma_w_extra;
+  const auto sigma_extra  = m_sigma_extra_col;
   const int  nbins        = m_pdf_num_bins;
   const Real nsigma       = m_pdf_num_sigma;
   const bool het_fallback = m_het_fallback;
@@ -637,7 +708,7 @@ void LP05IceNuc::run_impl (const double /* dt */)
       if (method!=0 && k >= top_lev) {
         w0 = -omega(icol,k)/(rho*gravit);
         const Real wt = mam4::min(wsub, Real(10));
-        sigma = mam4::max(Real(0.001), mam4::sqrt(wt*wt + sigma_extra*sigma_extra));
+        sigma = mam4::max(Real(0.001), mam4::sqrt(wt*wt + sigma_extra(icol)*sigma_extra(icol)));
       }
 
       Real wsubice = 0.001;

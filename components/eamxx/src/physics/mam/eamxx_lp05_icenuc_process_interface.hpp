@@ -8,6 +8,7 @@
 #include <ekat_parameter_list.hpp>
 
 #include <string>
+#include <vector>
 
 namespace scream
 {
@@ -72,6 +73,11 @@ protected:
   Real m_sigma_w_extra;    // extra subgrid w std dev added to SHOC's [m/s]
   int  m_pdf_num_bins;     // pdf_integral: number of updraft bins
   Real m_pdf_num_sigma;    // pdf_integral: bins span w0 +/- this many sigma
+  int  m_sigma_w_extra_method;  // 0: constant (sigma_w_extra), 1: scale_aware
+  Real m_sw_dx_ratio;            // scale_aware: effective resolution / grid spacing
+  std::vector<Real> m_sw_table_L;      // scale_aware: box size L [km]
+  std::vector<Real> m_sw_table_sigma;  // scale_aware: sigma_sub(L) [m/s]
+  view_1d m_sigma_extra_col;     // sigma_w_extra per column [m/s]
   bool m_het_fallback;     // dust freezing where LP05's hom branch gives no ice
   bool m_preexisting_ice;  // EAM use_preexisting_ice (Shi et al. 2015)
   Real m_fhom_override;    // >= 0: replaces fhom (test switch); < 0: computed
